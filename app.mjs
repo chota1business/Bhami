@@ -396,13 +396,13 @@ function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,pre
               ...(requestDelete?[h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>restoreProduct(row)},'Restore')]:[])]}))})));
     }
     case 'production_batches': return h(React.Fragment,null,h(StockForm,{key:'stock:'+page,mode:'complete_production',data,balances,post,busy,preview}),photoPreview,
-      listed(page,['Date','Product','Quantity','Total cost','Cost per unit','Status','Finished product photos'],row=>{
+      listed(page,['Date','Product','Quantity','Batch total','Total per unit','Status','Finished product photos'],row=>{
         const lines=data.material_usage.filter(item=>item.batch_id===row.id).map(item=>{
           const lot=get('material_lots',item.material_lot_id);
           return materialCostLine(label(lot,'material_lots'),item.quantity,lot?.unit,item.unit_cost_snapshot);
         });
         const breakdown=batchCosts({
-          quantity:row.quantity,baseUnitCost:row.rework_existing?row.base_unit_cost:null,
+          quantity:row.quantity,baseUnitSellingPrice:row.rework_existing?row.base_unit_selling_price:null,
           materials:lines,tailoring:row.tailoring_cost,other:row.other_cost,
         });
         return [new Date(row.created_at).toLocaleDateString('en-IN'),label(get('products',row.product_id),'products'),number(row.quantity),
@@ -578,15 +578,15 @@ function materialCostLine(name,quantity,unit,price){
   return {amount,text:name+' · '+number(quantity)+(unit?' '+unit:'')+' × '+fmt(price)+' = '+fmt(amount)};
 }
 
-function batchCosts({quantity,baseUnitCost,materials,tailoring,other}){
+function batchCosts({quantity,baseUnitSellingPrice,materials,tailoring,other}){
   const units=Number(quantity||0);
-  const base=baseUnitCost==null?null:materialCostLine('Base product cost',units,null,baseUnitCost);
+  const base=baseUnitSellingPrice==null?null:materialCostLine('Starting selling price',units,null,baseUnitSellingPrice);
   const total=(base?.amount||0)+materials.reduce((sum,line)=>sum+line.amount,0)+Number(tailoring||0)+Number(other||0);
   const perUnit=units>0?total/units:null;
   return {total,perUnit,lines:[
     ...(base?[base.text]:[]),...materials.map(line=>line.text),
     'Tailoring: '+fmt(tailoring||0),'Other costs: '+fmt(other||0),
-    'Batch total: '+fmt(total),...(perUnit==null?[]:['Cost per unit: '+fmt(perUnit)]),
+    'Batch total: '+fmt(total),...(perUnit==null?[]:['Total per unit: '+fmt(perUnit)]),
   ]};
 }
 
@@ -616,7 +616,7 @@ function StockForm({mode,data,balances,post,busy,save,preview}){
     return sum+Number(line.quantity||0)*Number(product?.selling_price||0);
   },0);
   const productionBreakdown=production?batchCosts({
-    quantity:units,baseUnitCost:rework&&selectedProduct?selectedProduct.cost_price:null,
+    quantity:units,baseUnitSellingPrice:rework&&selectedProduct?selectedProduct.selling_price:null,
     materials:lines.flatMap(line=>{
       const lot=choices.find(row=>row.id===line.id);
       return lot?[materialCostLine(lot.name,line.quantity||0,lot.unit,lot.unit_cost)]:[];
@@ -686,8 +686,7 @@ function StockForm({mode,data,balances,post,busy,save,preview}){
       }),
       h('button',{type:'button',className:'secondary',onClick:()=>{const key=next.current++;setLines(old=>[...old,{key,id:'',quantity:''}]);}},'Add line')),
     production&&h('section',{className:'batch-review','aria-label':'Estimated batch cost'},
-      h('h3',null,'Review estimated batch cost'),h(CostBreakdown,{breakdown:productionBreakdown}),
-      rework&&selectedProduct&&h('p',{className:'muted'},'Current selling price for reference: '+fmt(selectedProduct.selling_price))),
+      h('h3',null,'Review estimated batch total'),h(CostBreakdown,{breakdown:productionBreakdown})),
     h('div',{className:'form-footer'},h('button',{disabled:busy||addingCustomer},production?'Complete batch':sale?'Record sale':'Receive stock'),
       sale&&h('span',null,'Estimated sale total '+fmt(estimate)))));
 
