@@ -210,11 +210,16 @@ function Workspace({session}){
     }
   }
   const move=next=>{setRecord(null);setPhoto(null);setSearch('');setSearchTarget(null);setInvoiceId(null);setPage(next);setNotice(null);};
+  const markSample=saleId=>{
+    if(!window.confirm('Mark this sale as a sample? Its sold quantities will return to stock and its invoice will be retired.'))return;
+    run(async()=>checked(await db.rpc('mark_sale_as_sample',{tenant,sale_id:saleId})),
+      'Sale marked as a sample. Stock restored.',()=>setInvoiceId(null));
+  };
   const requestDelete=(table,row)=>setDeletion({table,row,step:1});
   let content=null;
   if(memberships && !membership) content=h('div',{className:'card'},'Your account has no business membership. Ask the business owner to add you.');
   else if(membership && !canOperate) content=h('div',{className:'card'},'Your staff membership is active. This account has access to its membership and business details.');
-  else if(data?.tenant===tenant) content=viewPage({page,data,balances,save,post,busy,record,setRecord,upload,preview,photo,setPhoto,move,search,setSearch,invoiceId,setInvoiceId,businessName:membership.businesses?.name,searchTarget,restoreProduct,requestDelete:membership?.role==='owner'?requestDelete:null});
+  else if(data?.tenant===tenant) content=viewPage({page,data,balances,save,post,busy,record,setRecord,upload,preview,photo,setPhoto,move,search,setSearch,invoiceId,setInvoiceId,businessName:membership.businesses?.name,searchTarget,restoreProduct,markSample:membership?.role==='owner'?markSample:null,requestDelete:membership?.role==='owner'?requestDelete:null});
   else content=h('p',{role:'status'},'Loading business records…');
 
   return h('div',{className:'layout'},h('aside',null,
@@ -321,7 +326,7 @@ function DeleteDialog({deletion,setDeletion,remove}){
       }},step===1?'Continue':isProduct?'Remove product':'Delete permanently')));
 }
 
-function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,preview,photo,setPhoto,move,search,setSearch,invoiceId,setInvoiceId,businessName,searchTarget,restoreProduct,requestDelete}){
+function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,preview,photo,setPhoto,move,search,setSearch,invoiceId,setInvoiceId,businessName,searchTarget,restoreProduct,markSample,requestDelete}){
   const get=(table,id)=>data[table].find(row=>row.id===id);
   const ledgerBalance=row=>number(balances.get(row.id)||0);
   const listed=(table,cols,render,edit=false,rows=data[table]||[])=>h('section',{className:'card'},h('h2',null,names[table]),
@@ -353,7 +358,7 @@ function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,pre
     const order=get('sales_orders',invoiceId);
     const items=data.sales_items.filter(item=>item.order_id===invoiceId);
     return h(SaleInvoice,{order,items,businessName,customer:get('customers',order?.customer_id),
-      products:data.products,close:()=>setInvoiceId(null)});
+      products:data.products,close:()=>setInvoiceId(null),markSample,busy});
   }
   const stocked=data.products.filter(row=>!row.archived_at&&(balances.get(row.id)||0)>0).length;
   const sales=data.sales_orders.filter(row=>row.status==='fulfilled').length;
@@ -407,7 +412,8 @@ function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,pre
         const items=data.sales_items.filter(item=>item.order_id===row.id);
         return [new Date(row.created_at).toLocaleDateString('en-IN'),display(row.channel),label(get('customers',row.customer_id),'customers'),
           items.map(item=>number(item.quantity)+' × '+label(get('products',item.product_id),'products')).join(', '),currency(items,'unit_price'),row.is_sample?'Sample — stock restored':display(row.status),row.status==='fulfilled'&&items.length>0?
-            h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>setInvoiceId(row.id)},'View invoice'):'—'];
+            h('div',{className:'inline'},h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>setInvoiceId(row.id)},'View invoice'),
+              markSample&&h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>markSample(row.id)},'Mark as sample')):'—'];
       }));
     case 'media_assets': return h(React.Fragment,null,h(FileForm,{data,upload,busy}),
       listed(page,['Category','Linked record','Added','File'],row=>{
@@ -419,7 +425,7 @@ function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,pre
   }
 }
 
-function SaleInvoice({order,items,businessName,customer,products,close}){
+function SaleInvoice({order,items,businessName,customer,products,close,markSample,busy}){
   const total=items.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unit_price),0);
   const seller=businessName||'Bhami';
   const buyer=customer?.name||'Walk-in customer';
@@ -439,7 +445,8 @@ function SaleInvoice({order,items,businessName,customer,products,close}){
       h('button',{type:'button',className:'secondary',onClick:close},'Back to sales'),
       h('button',{type:'button',disabled:!order||!items.length,onClick:()=>window.print()},'Print / Save PDF'),
       whatsappText&&h('a',{className:'invoice-share',href:'https://wa.me/?text='+encodeURIComponent(whatsappText),
-        target:'_blank',rel:'noopener noreferrer'},'Share via WhatsApp')),
+        target:'_blank',rel:'noopener noreferrer'},'Share via WhatsApp'),
+      order?.status==='fulfilled'&&markSample&&h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>markSample(order.id)},'Mark as sample & restore stock')),
     h('h2',null,'Sales invoice'),
     order&&items.length?h(React.Fragment,null,
       h('p',null,h('strong',null,seller)),
