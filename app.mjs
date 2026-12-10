@@ -50,6 +50,7 @@ function Workspace({session}){
   const [notice,setNotice]=useState(null);
   const [photo,setPhoto]=useState(null);
   const [search,setSearch]=useState('');
+  const [searchTarget,setSearchTarget]=useState(null);
   const [invoiceId,setInvoiceId]=useState(null);
   const [deletion,setDeletion]=useState(null);
   const [revision,setRevision]=useState(0);
@@ -208,12 +209,12 @@ function Workspace({session}){
       balances.set(item,(balances.get(item)||0)+Number(movement.quantity_delta));
     }
   }
-  const move=next=>{setRecord(null);setPhoto(null);setSearch('');setInvoiceId(null);setPage(next);setNotice(null);};
+  const move=next=>{setRecord(null);setPhoto(null);setSearch('');setSearchTarget(null);setInvoiceId(null);setPage(next);setNotice(null);};
   const requestDelete=(table,row)=>setDeletion({table,row,step:1});
   let content=null;
   if(memberships && !membership) content=h('div',{className:'card'},'Your account has no business membership. Ask the business owner to add you.');
   else if(membership && !canOperate) content=h('div',{className:'card'},'Your staff membership is active. This account has access to its membership and business details.');
-  else if(data?.tenant===tenant) content=viewPage({page,data,balances,save,post,busy,record,setRecord,upload,preview,photo,setPhoto,move,search,setSearch,invoiceId,setInvoiceId,businessName:membership.businesses?.name,restoreProduct,requestDelete:membership?.role==='owner'?requestDelete:null});
+  else if(data?.tenant===tenant) content=viewPage({page,data,balances,save,post,busy,record,setRecord,upload,preview,photo,setPhoto,move,search,setSearch,invoiceId,setInvoiceId,businessName:membership.businesses?.name,searchTarget,restoreProduct,requestDelete:membership?.role==='owner'?requestDelete:null});
   else content=h('p',{role:'status'},'Loading business records…');
 
   return h('div',{className:'layout'},h('aside',null,
@@ -227,6 +228,7 @@ function Workspace({session}){
     h('div',{className:'inline'},memberships?.length>1&&h('label',null,'Business',h('select',{value:tenant,disabled:busy,onChange:e=>{move('Overview');setTenant(e.target.value);}},
       ...memberships.map(row=>h('option',{key:row.business_id,value:row.business_id},row.businesses?.name||row.business_id)))),
     h('button',{className:'secondary',disabled:busy,onClick:()=>run(async()=>checked(await db.auth.signOut()),null,null,false)},'Sign out'))),
+    canOperate&&data?.tenant===tenant&&h(GlobalSearch,{key:tenant,data,busy,open:(tab,id)=>{move(tab);setSearchTarget(id);}}),
     notice&&h('p',{className:'notice'+(notice.error?' error':''),role:notice.error?'alert':'status'},notice.text),
     canOperate&&pendingStock?.tenant===tenant&&h('div',{className:'notice inline'},
       h('span',null,'A stock request is pending.'),
@@ -250,6 +252,55 @@ function Workspace({session}){
       h('div',{className:'form-footer'},h('button',{disabled:busy},'Save password'))))));
 }
 
+function globalMatches(data,query){
+  const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if(!terms.length)return [];
+  const index=table=>new Map(data[table].map(row=>[row.id,row]));
+  const products=index('products'), suppliers=index('suppliers'), purchases=index('purchases');
+  const lots=index('material_lots'), customers=index('customers');
+  const saleProducts=new Map();
+  for(const item of data.sales_items){
+    const product=products.get(item.product_id);
+    if(product){
+      const names=saleProducts.get(item.order_id)||[];
+      names.push(product.name,product.sku);
+      saleProducts.set(item.order_id,names);
+    }
+  }
+  const groups=[
+    ['Overview',[{title:'Overview',fields:['workspace','inventory','dashboard']}]],
+    ['products',data.products.map(row=>({id:row.id,title:row.name,fields:[row.sku,row.category,row.source,row.size,unitLabels[row.unit||'piece'],row.archived_at?'Archived':'']}))],
+    ['material_lots',data.material_lots.map(row=>({id:row.id,title:row.name,fields:[row.material_type,row.unit,purchases.get(row.purchase_id)?.invoice_number]}))],
+    ['suppliers',data.suppliers.map(row=>({id:row.id,title:row.name,fields:[row.phone,row.notes]}))],
+    ['purchases',data.purchases.map(row=>({id:row.id,title:row.invoice_number||'Purchase',fields:[suppliers.get(row.supplier_id)?.name,row.purchased_on,row.notes]}))],
+    ['customers',data.customers.map(row=>({id:row.id,title:row.name,fields:[row.phone,row.email]}))],
+    ['production_batches',data.production_batches.map(row=>({id:row.id,title:products.get(row.product_id)?.name||'Production batch',fields:[products.get(row.product_id)?.sku,row.status,row.created_at?.slice(0,10)]}))],
+    ['sales_orders',data.sales_orders.map(row=>({id:row.id,title:customers.get(row.customer_id)?.name||'Walk-in sale',fields:[row.id,row.channel,row.status,row.created_at?.slice(0,10),...(saleProducts.get(row.id)||[])]}))],
+    ['media_assets',data.media_assets.map(row=>({id:row.id,title:row.object_path.split('/').at(-1),fields:[row.bucket,
+      products.get(row.product_id)?.name,lots.get(row.material_lot_id)?.name,purchases.get(row.purchase_id)?.invoice_number]}))],
+  ];
+  return groups.flatMap(([tab,rows])=>{
+    const matches=rows.filter(row=>{
+      const searchable=[names[tab],row.title,...row.fields].filter(Boolean).map(display).join(' ').toLowerCase();
+      return terms.every(term=>searchable.includes(term));
+    });
+    return matches.length?[{tab,matches}]:[];
+  });
+}
+
+function GlobalSearch({data,busy,open}){
+  const [query,setQuery]=useState('');
+  const groups=globalMatches(data,query);
+  return h('section',{className:'card global-search',role:'search','aria-label':'Search all tabs'},
+    h('label',null,'Search all tabs',h('input',{type:'search',value:query,onChange:event=>setQuery(event.target.value)})),
+    query.trim()&&h('div',{className:'global-results'},groups.length?groups.map(({tab,matches})=>
+      h('section',{key:tab},h('h3',null,names[tab]),h('ul',null,...matches.map(row=>
+        h('li',{key:row.id||tab},h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>{
+          setQuery('');open(tab,row.id);
+        }},row.title,row.fields.filter(Boolean).length>0&&h('small',null,row.fields.filter(Boolean).map(display).join(' · ')))))))):
+      h('p',{className:'muted',role:'status'},'No matching records.')));
+}
+
 function DeleteDialog({deletion,setDeletion,remove}){
   const {table,row,step}=deletion;
   const entry=row.name||row.invoice_number||recordLabels[table];
@@ -270,11 +321,11 @@ function DeleteDialog({deletion,setDeletion,remove}){
       }},step===1?'Continue':isProduct?'Remove product':'Delete permanently')));
 }
 
-function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,preview,photo,setPhoto,move,search,setSearch,invoiceId,setInvoiceId,businessName,restoreProduct,requestDelete}){
+function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,preview,photo,setPhoto,move,search,setSearch,invoiceId,setInvoiceId,businessName,searchTarget,restoreProduct,requestDelete}){
   const get=(table,id)=>data[table].find(row=>row.id===id);
   const ledgerBalance=row=>number(balances.get(row.id)||0);
   const listed=(table,cols,render,edit=false,rows=data[table]||[])=>h('section',{className:'card'},h('h2',null,names[table]),
-    h(Grid,{columns:edit||requestDelete?[...cols,'Actions']:cols,rows:[...rows].sort((a,b)=>String(b.created_at||b.purchased_on||'').localeCompare(String(a.created_at||a.purchased_on||''))).map(row=>({
+    h(Grid,{targetId:searchTarget,columns:edit||requestDelete?[...cols,'Actions']:cols,rows:[...rows].sort((a,b)=>String(b.created_at||b.purchased_on||'').localeCompare(String(a.created_at||a.purchased_on||''))).map(row=>({
       id:row.id,cells:[...render(row),...(edit||requestDelete?[h('div',{className:'inline'},
         edit&&h('button',{className:'secondary',disabled:busy,onClick:()=>setRecord(table==='products'?{...row,stock_quantity:Number((balances.get(row.id)||0).toFixed(3))}:row)},'Edit'),
         requestDelete&&h('button',{className:'delete-action',disabled:busy,onClick:()=>{
@@ -318,8 +369,9 @@ function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,pre
     case 'customers': return h(React.Fragment,null,editor,listed(page,['Name','Phone','Email'],row=>[row.name,row.phone||'—',row.email||'—'],true));
     case 'purchases': return h(React.Fragment,null,editor,listed(page,['Date','Supplier','Invoice','Shipping'],row=>[row.purchased_on,label(get('suppliers',row.supplier_id),'suppliers'),row.invoice_number||'—',fmt(row.shipping_cost)],true));
     case 'material_lots': return h(React.Fragment,null,editor,photoPreview,searchBox('Search fabric & lace'),
-      listed(page,['Lot','Material','Received','Available','Unit cost','Photos'],row=>[
+      listed(page,['Lot','Material','Received','Available','Unit cost','Total lot cost','Remaining stock value','Photos'],row=>[
         row.name,display(row.material_type),number(row.quantity_purchased)+' '+row.unit,ledgerBalance(row)+' '+row.unit,fmt(row.unit_cost),
+        fmt(Number(row.quantity_purchased)*Number(row.unit_cost)),fmt((balances.get(row.id)||0)*Number(row.unit_cost)),
         photoCell(row,row.material_type==='lace'?'lace-images':'fabric-images'),
       ],true,data.material_lots.filter(row=>matches(row.name,row.material_type,row.unit,get('purchases',row.purchase_id)?.invoice_number))));
     case 'products': {
@@ -333,16 +385,20 @@ function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,pre
         photoPreview,searchBox('Search products'),listed(page,['SKU','Name','Category','Available','Unit cost','Selling price','Photos'],row=>[
           row.sku,row.name,display(row.category),available(row),fmt(row.cost_price),fmt(row.selling_price),photoCell(row,'product-images'),
         ],true,active),
-        archived.length>0&&h('details',{className:'card'},h('summary',null,'Archived products'),
-          h(Grid,{columns:requestDelete?['SKU','Name','Stock on record','Actions']:['SKU','Name','Stock on record'],
+        archived.length>0&&h('details',{className:'card',open:archived.some(row=>row.id===searchTarget)||undefined},h('summary',null,'Archived products'),
+          h(Grid,{targetId:searchTarget,columns:requestDelete?['SKU','Name','Stock on record','Actions']:['SKU','Name','Stock on record'],
             rows:archived.map(row=>({id:row.id,cells:[row.sku,row.name,available(row),
               ...(requestDelete?[h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>restoreProduct(row)},'Restore')]:[])]}))})));
     }
     case 'production_batches': return h(React.Fragment,null,h(StockForm,{key:'stock:'+page,mode:'complete_production',data,balances,post,busy}),photoPreview,
-      listed(page,['Date','Product','Quantity','Total cost','Cost per unit','Status','Finished product photos'],row=>{
+      listed(page,['Date','Product','Quantity','Materials used','Total cost','Cost per unit','Status','Finished product photos'],row=>{
         const used=data.material_usage.filter(item=>item.batch_id===row.id);
         const total=used.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unit_cost_snapshot),Number(row.tailoring_cost)+Number(row.other_cost));
-        return [new Date(row.created_at).toLocaleDateString('en-IN'),label(get('products',row.product_id),'products'),number(row.quantity),fmt(total),fmt(total/Number(row.quantity)),display(row.status),
+        return [new Date(row.created_at).toLocaleDateString('en-IN'),label(get('products',row.product_id),'products'),number(row.quantity),used.length?h('ul',{className:'material-costs'},...used.map(item=>{
+          const lot=get('material_lots',item.material_lot_id);
+          return h('li',{key:item.id},label(lot,'material_lots'),' · ',number(item.quantity),' ',lot?.unit||'',
+            ' × ',fmt(item.unit_cost_snapshot),' = ',fmt(Number(item.quantity)*Number(item.unit_cost_snapshot)));
+        })):'—',fmt(total),fmt(total/Number(row.quantity)),display(row.status),
           get('products',row.product_id)?photoCell(get('products',row.product_id),'product-images'):'—'];
       }));
     case 'sales_orders': return h(React.Fragment,null,h(StockForm,{key:'stock:'+page,mode:'fulfill_sale',data,balances,post,busy,save}),
@@ -464,10 +520,17 @@ function Field({spec, data={}, record={}, disabled=false, onChange}){
     h('span',null,'* External — made to order by an outside tailor or production partner.')));
 }
 
-function Grid({columns,rows}){
+function Grid({columns,rows,targetId}){
+  const target=useRef(null);
+  useEffect(()=>{
+    if(targetId&&target.current){
+      target.current.scrollIntoView({block:'center',inline:'nearest'});
+      target.current.focus({preventScroll:true});
+    }
+  },[targetId]);
   return rows.length ? h('div',{className:'table-wrap'},h('table',null,
     h('thead',null,h('tr',null,...columns.map(col=>h('th',{key:col,scope:'col'},col)))),
-    h('tbody',null,...rows.map(({id,cells})=>h('tr',{key:id},...cells.map((cell,index)=>h('td',{key:index},cell)))))))
+    h('tbody',null,...rows.map(({id,cells})=>h('tr',{key:id,...(id===targetId?{ref:target,tabIndex:-1,className:'search-match'}:{})},...cells.map((cell,index)=>h('td',{key:index},cell)))))))
     : h('p',{className:'muted'},'No records yet.');
 }
 
@@ -564,10 +627,12 @@ function StockForm({mode,data,balances,post,busy,save}){
       ...lines.map(line=>{
         const chosen=choices.find(row=>row.id===line.id);
         const unit=chosen&&(production?chosen.unit:chosen.unit||'piece');
-        return h('div',{className:'line',key:line.key},
+        return h('div',{className:production?'line material-line':'line',key:line.key},
         h('label',null,production?'Material lot':'Product',h('select',{required:true,value:line.id,onChange:e=>change(line.key,{id:e.target.value,...(production?{quantity:''}:{})})},
           h('option',{value:''},'Choose…'),...choices.map(row=>h('option',{value:row.id,key:row.id},row.name+' · '+number(balances.get(row.id)||0)+' '+(production?row.unit:unitLabels[row.unit||'piece'].toLowerCase())+' available')))),
         h('label',null,unit?'Quantity ('+unit+')':'Quantity',h('input',{type:'number',min:'0.000001',step:'any',required:true,value:line.quantity,onChange:e=>change(line.key,{quantity:e.target.value})})),
+        production&&h('p',{className:'material-line-cost'},chosen?
+          fmt(chosen.unit_cost)+' per '+chosen.unit+' · '+fmt(Number(line.quantity||0)*Number(chosen.unit_cost)):'—'),
         h('button',{type:'button',className:'secondary',disabled:lines.length===1,onClick:()=>setLines(old=>old.filter(x=>x.key!==line.key))},'Remove'));
       }),
       h('button',{type:'button',className:'secondary',onClick:()=>{const key=next.current++;setLines(old=>[...old,{key,id:'',quantity:''}]);}},'Add line')),
