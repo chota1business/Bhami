@@ -390,7 +390,7 @@ function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,pre
             rows:archived.map(row=>({id:row.id,cells:[row.sku,row.name,available(row),
               ...(requestDelete?[h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>restoreProduct(row)},'Restore')]:[])]}))})));
     }
-    case 'production_batches': return h(React.Fragment,null,h(StockForm,{key:'stock:'+page,mode:'complete_production',data,balances,post,busy}),photoPreview,
+    case 'production_batches': return h(React.Fragment,null,h(StockForm,{key:'stock:'+page,mode:'complete_production',data,balances,post,busy,preview}),photoPreview,
       listed(page,['Date','Product','Quantity','Materials used','Total cost','Cost per unit','Status','Finished product photos'],row=>{
         const used=data.material_usage.filter(item=>item.batch_id===row.id);
         const total=used.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unit_cost_snapshot),Number(row.tailoring_cost)+Number(row.other_cost));
@@ -560,7 +560,7 @@ function Editor({table,data,save,record,close,busy}){
       record && h('button',{type:'button',className:'secondary',onClick:close},'Cancel'))));
 }
 
-function StockForm({mode,data,balances,post,busy,save}){
+function StockForm({mode,data,balances,post,busy,save,preview}){
   const [lines,setLines]=useState([{key:0,id:'',quantity:''}]);
   const [customerId,setCustomerId]=useState('');
   const [addingCustomer,setAddingCustomer]=useState(false);
@@ -627,13 +627,17 @@ function StockForm({mode,data,balances,post,busy,save}){
       ...lines.map(line=>{
         const chosen=choices.find(row=>row.id===line.id);
         const unit=chosen&&(production?chosen.unit:chosen.unit||'piece');
-        return h('div',{className:production?'line material-line':'line',key:line.key},
+        const lotDetail=production&&chosen?data.media_assets.filter(asset=>asset.material_lot_id===chosen.id):[];
+        return h(React.Fragment,{key:line.key},h('div',{className:production?'line material-line':'line'},
         h('label',null,production?'Material lot':'Product',h('select',{required:true,value:line.id,onChange:e=>change(line.key,{id:e.target.value,...(production?{quantity:''}:{})})},
-          h('option',{value:''},'Choose…'),...choices.map(row=>h('option',{value:row.id,key:row.id},row.name+' · '+number(balances.get(row.id)||0)+' '+(production?row.unit:unitLabels[row.unit||'piece'].toLowerCase())+' available')))),
+          h('option',{value:''},'Choose…'),...choices.map(row=>h('option',{value:row.id,key:row.id},row.name+(production?' · '+fmt(row.unit_cost)+'/'+row.unit+' · Lot '+row.id.slice(0,8):'')+' · '+number(balances.get(row.id)||0)+' '+(production?row.unit:unitLabels[row.unit||'piece'].toLowerCase())+' available')))),
         h('label',null,unit?'Quantity ('+unit+')':'Quantity',h('input',{type:'number',min:'0.000001',step:'any',required:true,value:line.quantity,onChange:e=>change(line.key,{quantity:e.target.value})})),
         production&&h('p',{className:'material-line-cost'},chosen?
           fmt(chosen.unit_cost)+' per '+chosen.unit+' · '+fmt(Number(line.quantity||0)*Number(chosen.unit_cost)):'—'),
-        h('button',{type:'button',className:'secondary',disabled:lines.length===1,onClick:()=>setLines(old=>old.filter(x=>x.key!==line.key))},'Remove'));
+        h('button',{type:'button',className:'secondary',disabled:lines.length===1,onClick:()=>setLines(old=>old.filter(x=>x.key!==line.key))},'Remove')),
+          production&&chosen&&h('div',{className:'inline'},h('small',{className:'muted'},'Selected lot '+chosen.id.slice(0,8)),
+            ...lotDetail.map((asset,index)=>h(PhotoThumbnail,{key:asset.id,asset,caption:chosen.name+' · Photo '+(index+1),preview,busy})),
+            !lotDetail.length&&h('small',{className:'muted'},'No photo linked to this lot.')));
       }),
       h('button',{type:'button',className:'secondary',onClick:()=>{const key=next.current++;setLines(old=>[...old,{key,id:'',quantity:''}]);}},'Add line')),
     h('div',{className:'form-footer'},h('button',{disabled:busy||addingCustomer},production?'Complete batch':sale?'Record sale':'Receive stock'),
