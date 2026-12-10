@@ -396,15 +396,20 @@ function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,pre
               ...(requestDelete?[h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>restoreProduct(row)},'Restore')]:[])]}))})));
     }
     case 'production_batches': return h(React.Fragment,null,h(StockForm,{key:'stock:'+page,mode:'complete_production',data,balances,post,busy,preview}),photoPreview,
-      listed(page,['Date','Product','Quantity','Materials used','Base product cost','Total cost','Cost per unit','Status','Finished product photos'],row=>{
-        const used=data.material_usage.filter(item=>item.batch_id===row.id);
-        const baseCost=Number(row.base_unit_cost||0)*Number(row.quantity);
-        const total=used.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unit_cost_snapshot),baseCost+Number(row.tailoring_cost)+Number(row.other_cost));
-        return [new Date(row.created_at).toLocaleDateString('en-IN'),label(get('products',row.product_id),'products'),number(row.quantity),used.length?h('ul',{className:'material-costs'},...used.map(item=>{
+      listed(page,['Date','Product','Quantity','Total cost','Cost per unit','Status','Finished product photos'],row=>{
+        const lines=data.material_usage.filter(item=>item.batch_id===row.id).map(item=>{
           const lot=get('material_lots',item.material_lot_id);
-          return h('li',{key:item.id},label(lot,'material_lots'),' · ',number(item.quantity),' ',lot?.unit||'',
-            ' × ',fmt(item.unit_cost_snapshot),' = ',fmt(Number(item.quantity)*Number(item.unit_cost_snapshot)));
-        })):'—',row.rework_existing?fmt(baseCost):'—',fmt(total),fmt(total/Number(row.quantity)),display(row.status),
+          return materialCostLine(label(lot,'material_lots'),item.quantity,lot?.unit,item.unit_cost_snapshot);
+        });
+        const breakdown=batchCosts({
+          quantity:row.quantity,baseUnitCost:row.rework_existing?row.base_unit_cost:null,
+          materials:lines,tailoring:row.tailoring_cost,other:row.other_cost,
+        });
+        return [new Date(row.created_at).toLocaleDateString('en-IN'),label(get('products',row.product_id),'products'),number(row.quantity),
+          h('div',{className:'inline'},fmt(breakdown.total),h('details',{className:'batch-cost-details'},
+            h('summary',{title:breakdown.lines.join('\n'),'aria-label':'View batch cost calculation'},'ⓘ'),
+            h(CostBreakdown,{breakdown}))),
+          fmt(breakdown.perUnit),display(row.status),
           get('products',row.product_id)?photoCell(get('products',row.product_id),'product-images'):'—'];
       }));
     case 'sales_orders': return h(React.Fragment,null,h(StockForm,{key:'stock:'+page,mode:'fulfill_sale',data,balances,post,busy,save}),
@@ -568,6 +573,27 @@ function Editor({table,data,save,record,close,busy}){
       record && h('button',{type:'button',className:'secondary',onClick:close},'Cancel'))));
 }
 
+function materialCostLine(name,quantity,unit,price){
+  const amount=Number(quantity)*Number(price);
+  return {amount,text:name+' · '+number(quantity)+(unit?' '+unit:'')+' × '+fmt(price)+' = '+fmt(amount)};
+}
+
+function batchCosts({quantity,baseUnitCost,materials,tailoring,other}){
+  const units=Number(quantity||0);
+  const base=baseUnitCost==null?null:materialCostLine('Base product cost',units,null,baseUnitCost);
+  const total=(base?.amount||0)+materials.reduce((sum,line)=>sum+line.amount,0)+Number(tailoring||0)+Number(other||0);
+  const perUnit=units>0?total/units:null;
+  return {total,perUnit,lines:[
+    ...(base?[base.text]:[]),...materials.map(line=>line.text),
+    'Tailoring: '+fmt(tailoring||0),'Other costs: '+fmt(other||0),
+    'Batch total: '+fmt(total),...(perUnit==null?[]:['Cost per unit: '+fmt(perUnit)]),
+  ]};
+}
+
+function CostBreakdown({breakdown}){
+  return h('ul',{className:'material-costs'},...breakdown.lines.map((line,index)=>h('li',{key:index},line)));
+}
+
 function StockForm({mode,data,balances,post,busy,save,preview}){
   const [lines,setLines]=useState([{key:0,id:'',quantity:''}]);
   const [customerId,setCustomerId]=useState('');
@@ -584,12 +610,18 @@ function StockForm({mode,data,balances,post,busy,save,preview}){
   const activeProducts=data.products.filter(row=>!row.archived_at);
   const choices=production?data.material_lots:activeProducts;
   const outputUnit=data.products.find(row=>row.id===output)?.unit||'piece';
-  const estimates=lines.reduce((sum,line)=>{
-    const row=choices.find(x=>x.id===line.id);
-    return sum+Number(line.quantity||0)*Number(row?.[production?'unit_cost':'selling_price']||0);
+  const selectedProduct=data.products.find(row=>row.id===output);
+  const estimate=lines.reduce((sum,line)=>{
+    const product=choices.find(row=>row.id===line.id);
+    return sum+Number(line.quantity||0)*Number(product?.selling_price||0);
   },0);
-  const baseCost=production&&rework?Number(data.products.find(row=>row.id===output)?.cost_price||0)*Number(units||0):0;
-  const estimate=baseCost+estimates+Number(tailoring||0)+Number(other||0);
+  const productionBreakdown=production?batchCosts({
+    quantity:units,baseUnitCost:rework&&selectedProduct?selectedProduct.cost_price:null,
+    materials:lines.flatMap(line=>{
+      const lot=choices.find(row=>row.id===line.id);
+      return lot?[materialCostLine(lot.name,line.quantity||0,lot.unit,lot.unit_cost)]:[];
+    }),tailoring,other,
+  }):null;
   const change=(key,patch)=>setLines(old=>old.map(line=>line.key===key?{...line,...patch}:line));
   const customers=newCustomer&&!data.customers.some(row=>row.id===newCustomer.id)?
     [...data.customers,newCustomer]:data.customers;
@@ -653,10 +685,12 @@ function StockForm({mode,data,balances,post,busy,save,preview}){
             !lotDetail.length&&h('small',{className:'muted'},'No photo linked to this lot.')));
       }),
       h('button',{type:'button',className:'secondary',onClick:()=>{const key=next.current++;setLines(old=>[...old,{key,id:'',quantity:''}]);}},'Add line')),
+    production&&h('section',{className:'batch-review','aria-label':'Estimated batch cost'},
+      h('h3',null,'Review estimated batch cost'),h(CostBreakdown,{breakdown:productionBreakdown}),
+      rework&&selectedProduct&&h('p',{className:'muted'},'Current selling price for reference: '+fmt(selectedProduct.selling_price))),
     h('div',{className:'form-footer'},h('button',{disabled:busy||addingCustomer},production?'Complete batch':sale?'Record sale':'Receive stock'),
-      !receipt&&h('span',null,(production?'Estimated batch cost ':'Estimated sale total ')+fmt(estimate),
-        production&&rework?' · Includes '+fmt(baseCost)+' base product cost':'',
-        production&&Number(units)>0?' · '+fmt(estimate/Number(units))+' per unit':''))));
+      sale&&h('span',null,'Estimated sale total '+fmt(estimate)))));
+
 }
 
 const buckets={
