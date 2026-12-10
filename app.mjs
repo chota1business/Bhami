@@ -391,14 +391,15 @@ function viewPage({page,data,balances,save,post,busy,record,setRecord,upload,pre
               ...(requestDelete?[h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>restoreProduct(row)},'Restore')]:[])]}))})));
     }
     case 'production_batches': return h(React.Fragment,null,h(StockForm,{key:'stock:'+page,mode:'complete_production',data,balances,post,busy,preview}),photoPreview,
-      listed(page,['Date','Product','Quantity','Materials used','Total cost','Cost per unit','Status','Finished product photos'],row=>{
+      listed(page,['Date','Product','Quantity','Materials used','Base product cost','Total cost','Cost per unit','Status','Finished product photos'],row=>{
         const used=data.material_usage.filter(item=>item.batch_id===row.id);
-        const total=used.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unit_cost_snapshot),Number(row.tailoring_cost)+Number(row.other_cost));
+        const baseCost=Number(row.base_unit_cost||0)*Number(row.quantity);
+        const total=used.reduce((sum,item)=>sum+Number(item.quantity)*Number(item.unit_cost_snapshot),baseCost+Number(row.tailoring_cost)+Number(row.other_cost));
         return [new Date(row.created_at).toLocaleDateString('en-IN'),label(get('products',row.product_id),'products'),number(row.quantity),used.length?h('ul',{className:'material-costs'},...used.map(item=>{
           const lot=get('material_lots',item.material_lot_id);
           return h('li',{key:item.id},label(lot,'material_lots'),' · ',number(item.quantity),' ',lot?.unit||'',
             ' × ',fmt(item.unit_cost_snapshot),' = ',fmt(Number(item.quantity)*Number(item.unit_cost_snapshot)));
-        })):'—',fmt(total),fmt(total/Number(row.quantity)),display(row.status),
+        })):'—',row.rework_existing?fmt(baseCost):'—',fmt(total),fmt(total/Number(row.quantity)),display(row.status),
           get('products',row.product_id)?photoCell(get('products',row.product_id),'product-images'):'—'];
       }));
     case 'sales_orders': return h(React.Fragment,null,h(StockForm,{key:'stock:'+page,mode:'fulfill_sale',data,balances,post,busy,save}),
@@ -566,6 +567,7 @@ function StockForm({mode,data,balances,post,busy,save,preview}){
   const [addingCustomer,setAddingCustomer]=useState(false);
   const [newCustomer,setNewCustomer]=useState(null);
   const [output,setOutput]=useState('');
+  const [rework,setRework]=useState(false);
   const [receiptUnit,setReceiptUnit]=useState('');
   const [units,setUnits]=useState('');
   const [tailoring,setTailoring]=useState('');
@@ -579,7 +581,8 @@ function StockForm({mode,data,balances,post,busy,save,preview}){
     const row=choices.find(x=>x.id===line.id);
     return sum+Number(line.quantity||0)*Number(row?.[production?'unit_cost':'selling_price']||0);
   },0);
-  const estimate=estimates+Number(tailoring||0)+Number(other||0);
+  const baseCost=production&&rework?Number(data.products.find(row=>row.id===output)?.cost_price||0)*Number(units||0):0;
+  const estimate=baseCost+estimates+Number(tailoring||0)+Number(other||0);
   const change=(key,patch)=>setLines(old=>old.map(line=>line.key===key?{...line,...patch}:line));
   const customers=newCustomer&&!data.customers.some(row=>row.id===newCustomer.id)?
     [...data.customers,newCustomer]:data.customers;
@@ -598,9 +601,9 @@ function StockForm({mode,data,balances,post,busy,save,preview}){
       event.preventDefault();
       const form=event.currentTarget, values=new FormData(form);
       const items=lines.map(({id,quantity})=>({id,quantity:Number(quantity)}));
-      const details=production?{materials:items,tailoring_cost:Number(tailoring||0),other_cost:Number(other||0)}:sale?{items,channel:values.get('channel'),customer_id:customerId||null}:{unit:receiptUnit};
+      const details=production?{materials:items,rework_existing:rework,tailoring_cost:Number(tailoring||0),other_cost:Number(other||0)}:sale?{items,channel:values.get('channel'),customer_id:customerId||null}:{unit:receiptUnit};
       post({operation:mode,item_id:sale?null:output,units:sale?null:Number(units),details},()=>{
-        form.reset();setCustomerId('');setNewCustomer(null);setAddingCustomer(false);setOutput('');setReceiptUnit('');setUnits('');setTailoring('');setOther('');setLines([{key:0,id:'',quantity:''}]);
+        form.reset();setCustomerId('');setNewCustomer(null);setAddingCustomer(false);setOutput('');setRework(false);setReceiptUnit('');setUnits('');setTailoring('');setOther('');setLines([{key:0,id:'',quantity:''}]);
       });
     }},
     h('div',{className:'form-grid'},
@@ -623,6 +626,9 @@ function StockForm({mode,data,balances,post,busy,save,preview}){
           h('option',{value:''},'Walk-in customer'),
           ...customers.map(row=>h('option',{key:row.id,value:row.id},row.name)))),
         !addingCustomer&&h('button',{type:'button',className:'secondary',disabled:busy,onClick:()=>setAddingCustomer(true)},'Add new customer'))),
+    production&&h('fieldset',null,h('label',{className:'inline'},
+      h('input',{type:'checkbox',checked:rework,onChange:event=>setRework(event.target.checked)}),'Rework existing stock'),
+      rework&&h('p',{className:'muted'},'Use this when adding lace to a product already in stock. The product quantity and selling price stay the same.')),
     !receipt&&h('fieldset',null,h('legend',null,production?'Materials used':'Products sold'),
       ...lines.map(line=>{
         const chosen=choices.find(row=>row.id===line.id);
@@ -642,6 +648,7 @@ function StockForm({mode,data,balances,post,busy,save,preview}){
       h('button',{type:'button',className:'secondary',onClick:()=>{const key=next.current++;setLines(old=>[...old,{key,id:'',quantity:''}]);}},'Add line')),
     h('div',{className:'form-footer'},h('button',{disabled:busy||addingCustomer},production?'Complete batch':sale?'Record sale':'Receive stock'),
       !receipt&&h('span',null,(production?'Estimated batch cost ':'Estimated sale total ')+fmt(estimate),
+        production&&rework?' · Includes '+fmt(baseCost)+' base product cost':'',
         production&&Number(units)>0?' · '+fmt(estimate/Number(units))+' per unit':''))));
 }
 
